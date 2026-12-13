@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VCR STORY 配信状況（非公式）</title>
+<meta name="description" content="VCR STORY 参加者の配信状況（Twitch／YouTube）を一覧で確認できる非公式サイト">
+<style>
+:root{--bg:#12131a;--card:#1e2030;--fg:#e8e8f0;--sub:#9aa0b8;--live:#e5484d;--tw:#9146ff;--yt:#ff0033;--line:#2e3148}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+header,main,footer{max-width:1100px;margin:0 auto;padding:12px 16px}
+h1{font-size:20px;margin:8px 0 2px}
+.sub{color:var(--sub);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+.bar input[type=search],.bar select{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+.bar input[type=search]{flex:1;min-width:160px}
+.chip{background:var(--card);border:1px solid var(--line);color:var(--fg);border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit}
+.chip[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;padding:0;list-style:none}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;min-height:92px}
+.card.live{border-color:var(--live)}
+.top{display:flex;gap:6px;align-items:center}
+.name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.name a{color:inherit;text-decoration:none}
+.name a:hover{text-decoration:underline}
+.badge{font-size:11px;padding:1px 7px;border-radius:999px;color:#fff;white-space:nowrap}
+.b-live{background:var(--live)}.b-off{background:#444a63}.b-twitch{background:var(--tw)}.b-youtube{background:var(--yt)}
+.title{font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.meta{font-size:12px;color:var(--sub)}
+.off{opacity:.65}
+#status{margin:8px 0;color:var(--sub);font-size:13px}
+#status.err{color:#ffb4b4}
+footer{color:var(--sub);font-size:12px;border-top:1px solid var(--line);margin-top:24px}
+</style>
+</head>
+<body>
+<header>
+  <h1>VCR STORY 配信状況（非公式）</h1>
+  <div class="sub">参加者の配信中／オフライン、タイトル、視聴者数（Twitch・YouTube）</div>
+</header>
+<main>
+  <div class="bar">
+    <input id="q" type="search" placeholder="名前で検索" aria-label="名前で検索">
+    <button class="chip" id="fLive" aria-pressed="false">配信中のみ</button>
+    <button class="chip" id="fTw" aria-pressed="false">Twitch</button>
+    <button class="chip" id="fYt" aria-pressed="false">YouTube</button>
+    <select id="sort" aria-label="並び順">
+      <option value="viewers">視聴者数順</option>
+      <option value="name">名前順</option>
+    </select>
+  </div>
+  <div id="status" role="status">読み込み中…</div>
+  <ul id="list" class="grid"></ul>
+</main>
+<footer>
+  <p>このサイトはファンによる非公式サイトで、VAULTROOM・Crazy Raccoon・出演者・各配信プラットフォームとは関係ありません。掲載は、参加を表明している配信者のみです。配信状況はTwitch・YouTubeの公開情報を数分ごとに確認しており、YouTubeは最大30分ほど遅れることがあります。</p>
+  <p>掲載内容の訂正・削除のご希望は、<a href="https://github.com/ichibuno/vcr-tanoshimi/issues" style="color:inherit">GitHubのIssue</a>でご連絡ください。</p>
+</footer>
+<script>
+// Worker の公開URL（デプロイ後に実際のURLへ合わせる）
+const API = "https://vcr-status.ichibuno-b.workers.dev/";
+const POLL_MS = 150000; // 2.5分
+const st = { players: [], q: "", live: false, tw: false, yt: false, sort: "viewers" };
+const $ = (id) => document.getElementById(id);
+let timer = null, fetching = false;
+
+function safeUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && /(^|\.)(twitch\.tv|youtube\.com)$/.test(x.hostname) ? x.href : null;
+  } catch { return null; }
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function render() {
+  const q = st.q.trim().toLowerCase();
+  let rows = st.players.filter((p) => {
+    if (q && !p.name.toLowerCase().includes(q)) return false;
+    if (st.live && !p.live) return false;
+    if ((st.tw || st.yt) && !((st.tw && p.platform === "twitch") || (st.yt && p.platform === "youtube") ||
+        (!p.live && ((st.tw && p.twitch) || (st.yt && p.hasYoutube))))) return false;
+    return true;
+  });
+  rows.sort((a, b) => (b.live - a.live) ||
+    (st.sort === "viewers" ? (b.viewers || 0) - (a.viewers || 0) : 0) ||
+    a.name.localeCompare(b.name, "ja"));
+  const ul = $("list");
+  ul.replaceChildren(...rows.map((p) => {
+    const li = el("li", "card " + (p.live ? "live" : "off"));
+    const top = el("div", "top");
+    const nm = el("div", "name");
+    const href = safeUrl(p.watchUrl);
+    if (href) { const a = el("a", null, p.name); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; nm.append(a); }
+    else nm.textContent = p.name;
+    top.append(nm);
+    if (p.live) {
+      top.append(el("span", "badge b-" + p.platform, p.platform === "twitch" ? "Twitch" : "YouTube"));
+      top.append(el("span", "badge b-live", "LIVE"));
+    } else top.append(el("span", "badge b-off", "オフライン"));
+    li.append(top);
+    if (p.live) {
+      li.append(el("div", "title", p.title || ""));
+      li.append(el("div", "meta", "👁 " + (p.viewers != null ? p.viewers.toLocaleString("ja-JP") : "—") + (p.game ? " ・ " + p.game : "")));
+    } else if (p.agency) li.append(el("div", "meta", p.agency));
+    return li;
+  }));
+  const n = st.players.filter((p) => p.live).length;
+  $("status").className = "";
+  $("status").textContent = `配信中 ${n}人 / 全${st.players.length}人（表示 ${rows.length}人）` +
+    (st.checkedAt ? " ・ 確認 " + new Date(st.checkedAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) : "");
+}
+async function load() {
+  if (fetching) return;
+  fetching = true;
+  try {
+    const r = await fetch(API, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    st.players = j.players || [];
+    st.checkedAt = j.checkedAt;
+    render();
+  } catch (e) {
+    const s = $("status");
+    s.className = "err";
+    s.textContent = "配信状況を取得できませんでした。しばらくしてから再読み込みしてください。" + (st.players.length ? "（直前の情報を表示中）" : "");
+  } finally { fetching = false; }
+}
+function start() { if (!timer) { load(); timer = setInterval(load, POLL_MS); } }
+function stop() { clearInterval(timer); timer = null; }
+document.addEventListener("visibilitychange", () => (document.hidden ? stop() : start()));
+$("q").addEventListener("input", (e) => { st.q = e.target.value; render(); });
+$("sort").addEventListener("change", (e) => { st.sort = e.target.value; render(); });
+for (const [id, key] of [["fLive", "live"], ["fTw", "tw"], ["fYt", "yt"]]) {
+  $(id).addEventListener("click", (e) => {
+    st[key] = !st[key];
+    e.currentTarget.setAttribute("aria-pressed", st[key]);
+    render();
+  });
+}
+start();
+</script>
+</body>
+</html>
